@@ -279,6 +279,7 @@ async def init_db():
             # model field missing from the legacy users/orders tables explicitly.
             # Defaults are additive and preserve all existing rows.
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS full_name VARCHAR(255)",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_banned BOOLEAN NOT NULL DEFAULT FALSE",
             "ALTER TABLE orders ADD COLUMN IF NOT EXISTS amount_inr NUMERIC(10,2) NOT NULL DEFAULT 0",
             # Preserve legacy order amounts when an older schema stored them in
             # an `amount` column rather than `amount_inr`.
@@ -296,6 +297,42 @@ async def init_db():
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS phone VARCHAR(10)",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS referred_by BIGINT",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS referral_rewarded BOOLEAN NOT NULL DEFAULT FALSE",
+            # Older databases may store Boolean flags as INTEGER/SMALLINT. Convert
+            # in place (0 -> FALSE, non-zero -> TRUE), preserving NULLs and rows.
+            # Drop legacy defaults before changing the type, then restore the model default.
+            """DO $$
+            DECLARE item RECORD; current_type TEXT;
+            BEGIN
+                FOR item IN SELECT * FROM (VALUES
+                    ('users','is_banned','FALSE'),
+                    ('users','is_reseller','FALSE'),
+                    ('users','referral_rewarded','FALSE'),
+                    ('games','active','TRUE'),
+                    ('products','active','TRUE'),
+                    ('products','maintenance','FALSE'),
+                    ('product_plans','active','TRUE'),
+                    ('coupons','active','TRUE')
+                ) AS flags(table_name, column_name, default_value)
+                LOOP
+                    SELECT data_type INTO current_type
+                    FROM information_schema.columns
+                    WHERE table_schema = ANY (current_schemas(false))
+                      AND table_name = item.table_name
+                      AND column_name = item.column_name
+                    LIMIT 1;
+                    IF current_type IS NOT NULL AND current_type <> 'boolean' THEN
+                        EXECUTE format('ALTER TABLE %I ALTER COLUMN %I DROP DEFAULT', item.table_name, item.column_name);
+                        EXECUTE format(
+                            'ALTER TABLE %I ALTER COLUMN %I TYPE BOOLEAN USING CASE WHEN %I IS NULL THEN NULL WHEN lower(%I::text) IN (''1'',''true'',''t'',''yes'',''on'') THEN TRUE ELSE FALSE END',
+                            item.table_name, item.column_name, item.column_name, item.column_name
+                        );
+                    END IF;
+                    IF current_type IS NOT NULL THEN
+                        EXECUTE format('ALTER TABLE %I ALTER COLUMN %I SET DEFAULT %s', item.table_name, item.column_name, item.default_value);
+                    END IF;
+                    current_type := NULL;
+                END LOOP;
+            END $$;""",
             "ALTER TABLE wallet_transactions ADD COLUMN IF NOT EXISTS reference_id VARCHAR(100)",
             "CREATE UNIQUE INDEX IF NOT EXISTS ux_wallet_transactions_reference ON wallet_transactions (reference_id) WHERE reference_id IS NOT NULL",
             "CREATE TABLE IF NOT EXISTS purchase_broadcasts (order_id VARCHAR(64) PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())",
