@@ -274,6 +274,23 @@ async def init_db():
         # Keep the legacy games table and its records for backward compatibility.
         # Additive migrations for databases created by the original starter. Existing data is preserved.
         migrations = [
+            # Critical compatibility fixes for older Railway databases. SQLAlchemy
+            # create_all() never adds columns to an existing table, so add every
+            # model field missing from the legacy users/orders tables explicitly.
+            # Defaults are additive and preserve all existing rows.
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS full_name VARCHAR(255)",
+            "ALTER TABLE orders ADD COLUMN IF NOT EXISTS amount_inr NUMERIC(10,2) NOT NULL DEFAULT 0",
+            # Preserve legacy order amounts when an older schema stored them in
+            # an `amount` column rather than `amount_inr`.
+            """DO $$ BEGIN
+                IF EXISTS (
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = ANY (current_schemas(false))
+                      AND table_name = 'orders' AND column_name = 'amount'
+                ) THEN
+                    EXECUTE 'UPDATE orders SET amount_inr = amount::numeric WHERE amount_inr = 0 AND amount IS NOT NULL';
+                END IF;
+            END $$;""",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS wallet_balance NUMERIC(12,2) NOT NULL DEFAULT 0",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_reseller BOOLEAN NOT NULL DEFAULT FALSE",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS phone VARCHAR(10)",
